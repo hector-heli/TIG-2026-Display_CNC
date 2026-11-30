@@ -1,0 +1,22 @@
+# Windows
+desktop.ini
+Thumbs.db
+
+# Python
+__pycache__/
+*.pyc
+
+# Arduino / build artifacts
+binary/
+*.elf
+*.map
+*.bin
+*.hex
+
+# IDE / editor
+.idea/
+
+# OS/temp
+.DS_Store
+*.tmp
+*.log
