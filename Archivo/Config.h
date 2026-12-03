@@ -54,7 +54,7 @@ enum LinkMode : uint8_t {
 // Display
 // ---------------------------------------------------------------------------
 
-#define DISPLAY_ROTATION 1
+#define DISPLAY_ROTATION 3
 #define CALIBRATION_FILE "/TouchCalData2"
 #define BACKLIGHT_TIMEOUT_MS 180000UL
 #define RGB_LED_ACTIVE_LOW 1
