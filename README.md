@@ -8,7 +8,9 @@ táctil XPT2046 y enlace con un DLC32 por WiFi/Telnet o UART.
 - Pantalla principal con DRO, estado GRBL, jog por ejes, pasos y avances.
 - Pantalla de husillo con control de RPM, marcha/paro y overrides.
 - Pantalla **Caja / Desbaste** para generar una cavidad rectangular con
-  trayectorias raster y ejecutarla por streaming.
+  trayectorias raster y ejecutarla por streaming o desde la micro SD del DLC32.
+- Subida de `/box.nc` a la micro SD del DLC32 por HTTP (WebUI, puerto 80) y
+  ejecución remota con `[ESP220]/box.nc`.
 - Apagado automático del backlight tras 3 minutos sin uso y despertar por toque,
   error o alarma.
 - LED RGB de estado: verde al ejecutar, ámbar en pausa, rojo en error/alarma,
@@ -120,16 +122,26 @@ Flujo de uso:
    teclado. `OK` guarda en NVS; `Cancel` descarta.
 2. Toca `Generar` para crear `/box.nc` en SPIFFS. El raster recorre Y con
    zigzag en X y baja en capas de Z.
-3. Toca `Ejecutar` dos veces para confirmar. El pendant envía una línea y espera
-   `ok` antes de enviar la siguiente. Mientras GRBL reporta `Run`, `Jog` o
-   `Home` no se aplica el timeout corto de comandos; al quedar quieto se usan
-   5 segundos para recibir el `ok`.
-4. `Pausa` envía `!`; `Reanudar` envía `~`; `Detener` pide confirmación y envía
+3. Toca `Subir SD` dos veces para confirmar. El pendant regenera `/box.nc` y lo
+   sube a la micro SD del DLC32 con `POST /upload` de la WebUI (HTTP puerto 80,
+   `multipart/form-data`). Requiere modo WiFi y que la WebUI no tenga
+   autenticación. La pantalla muestra el progreso y, al terminar, el botón de
+   ejecución cambia a `Ejecutar SD`.
+4. `Ejecutar SD` envía `[ESP220]/box.nc` al DLC32 para que ejecute el archivo
+   directamente desde su micro SD. En este modo no hay progreso por líneas: la
+   pantalla muestra `SD: ejecutando` y el final se detecta al volver a `Idle`.
+   Si no hay archivo subido, `Ejecutar` mantiene el streaming línea a línea.
+5. En streaming, el pendant envía una línea y espera `ok` antes de enviar la
+   siguiente. Mientras GRBL reporta `Run`, `Jog` o `Home` no se aplica el
+   timeout corto de comandos; al quedar quieto se usan 5 segundos para recibir
+   el `ok`.
+6. `Pausa` envía `!`; `Reanudar` envía `~`; `Detener` pide confirmación y envía
    `!` seguido de `Ctrl-X` (`0x18`).
-5. Si se pierde el enlace, hay timeout o GRBL reporta error/alarma, el trabajo
+7. Si se pierde el enlace, hay timeout o GRBL reporta error/alarma, el trabajo
    se aborta y aparece un aviso bloqueante con `M5 HUSILLO`, `RESET GRBL` y
-   `LISTO`. No se reanuda automáticamente.
-6. El aviso mantiene el husillo como prioridad: `M5` intenta detenerlo, `RESET`
+   `LISTO`. No se reanuda automáticamente. En un trabajo desde SD, la placa
+   puede continuar si se pierde WiFi: usa el paro físico.
+8. El aviso mantiene el husillo como prioridad: `M5` intenta detenerlo, `RESET`
    envía `Ctrl-X` y `LISTO` cierra el aviso después de verificar la máquina.
 
 El streaming no es fail-safe: si cae WiFi, el DLC32 puede terminar las líneas
@@ -182,7 +194,8 @@ Archivo/
   Settings.ino       Carga/guardado en NVS
   Link.ino           WiFi/TCP y UART
   Grbl.ino           Parseo de estado GRBL y envío de comandos
-  Box.ino            Generación de /box.nc y streaming del trabajo
+  Box.ino            Generación de /box.nc, streaming y trabajo desde SD
+  Upload.ino         Subida de /box.nc a la micro SD del DLC32 por HTTP
   Backlight.ino      Apagado automático y despertar del backlight
   UI.ino             Pantallas, toque y teclado numérico
   tft_setup.h        Conecta la configuración TFT_eSPI del repositorio
@@ -209,6 +222,11 @@ README.md
   pendant espera 30 s entre tandas de reintentos.
 - `Generar` falla por tamaño: aumenta el diámetro de fresa o el paso lateral, o
   reduce la altura. El límite es `BOX_MAX_LINES` (20000 líneas).
+- `Subir SD` falla: confirma que el pendant está en modo WiFi, que la IP del
+  DLC32 responde en el puerto 80 y que la WebUI no tiene usuario/contraseña
+  activos. La micro SD debe estar insertada y con espacio. Errores típicos:
+  `No SD Card`, `Upload failed`, `Authentication failed!` o
+  `not enough space`.
 - El trabajo no reanuda tras una pausa: revisa el enlace y el estado GRBL; si
   hubo error o alarma, el trabajo se aborta y debe generarse/ejecutarse de nuevo.
 - La pantalla queda negra: toca una vez para encenderla. Si no responde y el

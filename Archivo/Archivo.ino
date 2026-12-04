@@ -24,7 +24,11 @@ void grblBegin();
 void grblProcess();
 bool grblSendCommand(const char *text, bool motion = false);
 bool boxGenerateFile();
+bool boxUploadToSd();
 bool jobStart();
+bool jobStartSd();
+bool uploadBusy();
+void uploadProcess();
 void jobPause();
 void jobResume();
 void jobStop();
@@ -87,6 +91,7 @@ void loop() {
   linkPoll();
   grblProcess();
   jobProcess();
+  uploadProcess();
 
   bool pressed = tft.getTouch(&state.touchX, &state.touchY);
   if (pressed && !state.touchDown) {

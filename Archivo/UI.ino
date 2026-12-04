@@ -68,6 +68,8 @@ static char lastAbortReason[80] = "";
 static char lastAbortMessage[80] = "";
 static uint16_t lastAbortMessageColor = 0;
 static JobState lastActionJobState = (JobState)0xFF;
+static bool lastActionSdReady = false;
+static bool lastActionUploadBusy = false;
 
 void uiDrawButton(int16_t x, int16_t y, int16_t w, int16_t h,
                   const char *label, uint16_t fill, bool selected = false,
@@ -120,6 +122,8 @@ static void uiResetCaches() {
   lastAbortMessage[0] = 0;
   lastAbortMessageColor = 0;
   lastActionJobState = (JobState)0xFF;
+  lastActionSdReady = false;
+  lastActionUploadBusy = false;
   editActive = false;
   editField = BOX_FIELD_NONE;
 }
@@ -746,8 +750,12 @@ static void uiDrawBoxKeypad() {
 
 static void uiDrawBoxActions() {
   const char *toggleLabel = (boxView == BOX_VIEW_DIMENSIONS) ? "Parametros" : "Dimensiones";
-  uiDrawButton(6, BOX_ACTION_Y, 100, BOX_ACTION_H, toggleLabel, TFT_DARKGREY, false, 2);
-  uiDrawButton(112, BOX_ACTION_Y, 100, BOX_ACTION_H, "Generar", TFT_NAVY, false, 2);
+  uiDrawButton(6, BOX_ACTION_Y, 84, BOX_ACTION_H, toggleLabel, TFT_DARKGREY, false, 1);
+  uiDrawButton(94, BOX_ACTION_Y, 84, BOX_ACTION_H, "Generar", TFT_NAVY, false, 2);
+
+  const char *sdLabel = uploadBusy() ? "Subiendo" : "Subir SD";
+  uint16_t sdColor = uploadBusy() ? TFT_ORANGE : TFT_NAVY;
+  uiDrawButton(182, BOX_ACTION_Y, 96, BOX_ACTION_H, sdLabel, sdColor, false, 2);
 
   const char *runLabel = "Ejecutar";
   uint16_t runColor = TFT_DARKGREEN;
@@ -757,15 +765,23 @@ static void uiDrawBoxActions() {
   } else if (state.jobState == JOB_PAUSED) {
     runLabel = "Reanudar";
     runColor = TFT_DARKGREEN;
+  } else if (state.sdFileReady) {
+    runLabel = "Ejecutar SD";
   }
-  uiDrawButton(218, BOX_ACTION_Y, 120, BOX_ACTION_H, runLabel, runColor, false, 2);
-  uiDrawButton(344, BOX_ACTION_Y, 130, BOX_ACTION_H, "Detener", TFT_MAROON, false, 2);
+  uiDrawButton(282, BOX_ACTION_Y, 90, BOX_ACTION_H, runLabel, runColor, false, 2);
+  uiDrawButton(376, BOX_ACTION_Y, 98, BOX_ACTION_H, "Detener", TFT_MAROON, false, 2);
 
   lastActionJobState = state.jobState;
+  lastActionSdReady = state.sdFileReady;
+  lastActionUploadBusy = uploadBusy();
 }
 
 static void uiDrawBoxJobStatus(bool force) {
-  if (lastActionJobState != state.jobState) uiDrawBoxActions();
+  if (lastActionJobState != state.jobState ||
+      lastActionSdReady != state.sdFileReady ||
+      lastActionUploadBusy != uploadBusy()) {
+    uiDrawBoxActions();
+  }
 
   if (force) {
     tft.fillRect(6, 234, SCREEN_W - 12, 12, TFT_BLACK);
@@ -779,22 +795,36 @@ static void uiDrawBoxJobStatus(bool force) {
   if (state.message[0] != 0 && millis() - state.messageMs < 4000) {
     snprintf(buf, sizeof(buf), "%s", state.message);
     color = TFT_YELLOW;
+  } else if (uploadBusy()) {
+    snprintf(buf, sizeof(buf), "Subiendo /box.nc a la SD...");
+    color = TFT_CYAN;
   } else if (state.jobState == JOB_RUNNING) {
-    uint16_t pct = state.jobTotalLines ?
-                   (uint16_t)((uint32_t)state.jobLine * 100UL / state.jobTotalLines) : 0;
-    snprintf(buf, sizeof(buf), "Ejecutando %u/%u lineas (%u%%)",
-             (unsigned)state.jobLine, (unsigned)state.jobTotalLines, (unsigned)pct);
+    if (state.jobFromSd) {
+      snprintf(buf, sizeof(buf), "SD: ejecutando (sin progreso)");
+    } else {
+      uint16_t pct = state.jobTotalLines ?
+                     (uint16_t)((uint32_t)state.jobLine * 100UL / state.jobTotalLines) : 0;
+      snprintf(buf, sizeof(buf), "Ejecutando %u/%u lineas (%u%%)",
+               (unsigned)state.jobLine, (unsigned)state.jobTotalLines, (unsigned)pct);
+    }
     color = TFT_CYAN;
   } else if (state.jobState == JOB_PAUSED) {
-    uint16_t pct = state.jobTotalLines ?
-                   (uint16_t)((uint32_t)state.jobLine * 100UL / state.jobTotalLines) : 0;
-    snprintf(buf, sizeof(buf), "Pausa %u/%u lineas (%u%%)",
-             (unsigned)state.jobLine, (unsigned)state.jobTotalLines, (unsigned)pct);
+    if (state.jobFromSd) {
+      snprintf(buf, sizeof(buf), "SD: pausa");
+    } else {
+      uint16_t pct = state.jobTotalLines ?
+                     (uint16_t)((uint32_t)state.jobLine * 100UL / state.jobTotalLines) : 0;
+      snprintf(buf, sizeof(buf), "Pausa %u/%u lineas (%u%%)",
+               (unsigned)state.jobLine, (unsigned)state.jobTotalLines, (unsigned)pct);
+    }
     color = TFT_ORANGE;
   } else if (state.jobState == JOB_ERROR) {
     snprintf(buf, sizeof(buf), "ERROR: %s",
              state.lastError[0] ? state.lastError : "trabajo detenido");
     color = TFT_RED;
+  } else if (state.sdFileReady) {
+    snprintf(buf, sizeof(buf), "SD listo: toca Ejecutar SD");
+    color = TFT_GREEN;
   } else {
     snprintf(buf, sizeof(buf), "Listo. Ajusta, genera y ejecuta.");
   }
@@ -1159,6 +1189,7 @@ static void handleSettingsTouch(int16_t x, int16_t y) {
       if (state.targetRpm > state.maxRpm) state.targetRpm = state.maxRpm;
       if (state.boxRpm > state.maxRpm) state.boxRpm = state.maxRpm;
       state.jobTotalLines = 0;
+      state.sdFileReady = false;
       state.jobDirty = true;
       settingsSave();
       state.pageDirty = true;
@@ -1169,6 +1200,7 @@ static void handleSettingsTouch(int16_t x, int16_t y) {
       if (state.targetRpm > state.maxRpm) state.targetRpm = state.maxRpm;
       if (state.boxRpm > state.maxRpm) state.boxRpm = state.maxRpm;
       state.jobTotalLines = 0;
+      state.sdFileReady = false;
       state.jobDirty = true;
       settingsSave();
       state.pageDirty = true;
@@ -1178,6 +1210,7 @@ static void handleSettingsTouch(int16_t x, int16_t y) {
       if (state.targetRpm > state.maxRpm) state.targetRpm = state.maxRpm;
       if (state.boxRpm > state.maxRpm) state.boxRpm = state.maxRpm;
       state.jobTotalLines = 0;
+      state.sdFileReady = false;
       state.jobDirty = true;
       settingsSave();
       state.pageDirty = true;
@@ -1223,6 +1256,7 @@ static void handleSettingsTouch(int16_t x, int16_t y) {
       strncpy(state.dlcIp, presets[next].ip, sizeof(state.dlcIp) - 1);
       state.dlcIp[sizeof(state.dlcIp) - 1] = 0;
       state.dlcPort = presets[next].port;
+      state.sdFileReady = false;
       settingsSaveLink();
       state.pageDirty = true;
       grblSetMessage("IP/Puerto DLC32 actualizados");
@@ -1390,6 +1424,7 @@ static void uiCommitBoxField() {
   settingsSave();
   state.jobTotalLines = 0;
   state.jobLine = 0;
+  state.sdFileReady = false;
   if (state.jobState != JOB_RUNNING && state.jobState != JOB_PAUSED) {
     state.jobState = JOB_IDLE;
   }
@@ -1478,29 +1513,43 @@ static void uiHandleKeypadTouch(int16_t x, int16_t y) {
 
 static void handleBoxTouch(int16_t x, int16_t y) {
   if (y >= BOX_ACTION_Y && y < BOX_ACTION_Y + BOX_ACTION_H) {
-    if (x >= 6 && x < 106) {
+    if (x >= 6 && x < 90) {
       boxView = (boxView == BOX_VIEW_DIMENSIONS) ? BOX_VIEW_PARAMETERS
                                                  : BOX_VIEW_DIMENSIONS;
       state.pageDirty = true;
       return;
     }
-    if (x >= 112 && x < 212) {
+    if (x >= 94 && x < 178) {
       boxGenerateFile();
       state.pageDirty = true;
       return;
     }
-    if (x >= 218 && x < 338) {
+    if (x >= 182 && x < 278) {
+      if (uploadBusy()) {
+        grblSetMessage("Subida en curso");
+      } else if (uiConfirm(CONFIRM_UPLOAD_SD,
+                           "Toca Subir SD otra vez para confirmar")) {
+        boxUploadToSd();
+      }
+      state.pageDirty = true;
+      return;
+    }
+    if (x >= 282 && x < 372) {
       if (state.jobState == JOB_RUNNING) {
         jobPause();
       } else if (state.jobState == JOB_PAUSED) {
         jobResume();
+      } else if (state.sdFileReady) {
+        if (uiConfirm(CONFIRM_START_SD, "Toca Ejecutar SD otra vez para confirmar")) {
+          jobStartSd();
+        }
       } else if (uiConfirm(CONFIRM_START_JOB, "Toca Ejecutar otra vez para confirmar")) {
         jobStart();
       }
       state.pageDirty = true;
       return;
     }
-    if (x >= 344 && x < 474) {
+    if (x >= 376 && x < 474) {
       if (state.jobState == JOB_RUNNING || state.jobState == JOB_PAUSED) {
         if (uiConfirm(CONFIRM_STOP_JOB, "Toca Detener otra vez para confirmar")) {
           jobStop();

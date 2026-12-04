@@ -101,6 +101,9 @@ void settingsLoad() {
   state.jobState = JOB_IDLE;
   state.jobTotalLines = 0;
   state.jobLine = 0;
+  state.jobFromSd = false;
+  state.sdFileReady = false;
+  state.jobAbortPrompt = false;
   state.jobDirty = true;
 
   state.page = PAGE_MAIN;

@@ -2,6 +2,9 @@
 
 static File jobFile;
 static unsigned long lastJobUiMs = 0;
+static unsigned long sdJobStartMs = 0;
+static bool sdJobSeenRun = false;
+static void jobAbort(const char *reason);
 
 static bool boxWriteLine(File &file, const char *line, uint16_t &count) {
   if (file.println(line) == 0) return false;
@@ -61,6 +64,10 @@ bool boxValidate() {
 }
 
 bool boxGenerateFile() {
+  if (uploadBusy()) {
+    grblSetMessage("Subida SD en curso");
+    return false;
+  }
   if (state.jobState == JOB_RUNNING || state.jobState == JOB_PAUSED) {
     grblSetMessage("Deten el trabajo antes de generar");
     return false;
@@ -95,6 +102,7 @@ bool boxGenerateFile() {
     return false;
   }
 
+  state.sdFileReady = false;
   SPIFFS.remove(BOX_FILE_PATH);
   File file = SPIFFS.open(BOX_FILE_PATH, FILE_WRITE);
   if (!file) {
@@ -163,6 +171,8 @@ bool boxGenerateFile() {
   state.jobTotalLines = lineCount;
   state.jobLine = 0;
   state.jobState = JOB_IDLE;
+  state.jobFromSd = false;
+  state.sdFileReady = false;
   state.jobDirty = true;
   grblSetMessage("G-code generado");
   return true;
@@ -171,6 +181,10 @@ bool boxGenerateFile() {
 bool jobStart() {
   if (state.jobState == JOB_RUNNING || state.jobState == JOB_PAUSED) {
     grblSetMessage("Ya hay un trabajo activo");
+    return false;
+  }
+  if (uploadBusy()) {
+    grblSetMessage("Subida SD en curso");
     return false;
   }
   if (!state.linkOk) {
@@ -198,9 +212,11 @@ bool jobStart() {
 
   state.jobLine = 0;
   state.jobState = JOB_RUNNING;
+  state.jobFromSd = false;
   state.jobAbortPrompt = false;
   state.jobDirty = true;
   lastJobUiMs = millis();
+  sdJobSeenRun = false;
   grblSetMessage("Trabajo iniciado");
   return true;
 }
@@ -208,9 +224,83 @@ bool jobStart() {
 static void jobFinish() {
   if (jobFile) jobFile.close();
   state.jobState = JOB_IDLE;
+  state.jobFromSd = false;
+  state.jobAbortPrompt = false;
+  sdJobSeenRun = false;
+  state.jobDirty = true;
+  state.pageDirty = true;
+  grblSetMessage("Trabajo finalizado");
+}
+
+bool jobStartSd() {
+  if (state.jobState == JOB_RUNNING || state.jobState == JOB_PAUSED) {
+    grblSetMessage("Ya hay un trabajo activo");
+    return false;
+  }
+  if (uploadBusy()) {
+    grblSetMessage("Subida SD en curso");
+    return false;
+  }
+  if (!state.linkOk) {
+    grblSetError("Sin enlace con DLC32");
+    return false;
+  }
+  if (state.alarm) {
+    grblSetError("Alarma activa; usa $X");
+    return false;
+  }
+  if (cmd.busy) {
+    grblSetMessage("Comando en curso");
+    return false;
+  }
+  if (!state.sdFileReady) {
+    grblSetMessage("Sube el G-code a SD primero");
+    return false;
+  }
+
+  linkSendLine("[ESP220]" BOX_FILE_PATH);
+
+  state.jobFromSd = true;
+  state.jobState = JOB_RUNNING;
+  state.jobTotalLines = 0;
+  state.jobLine = 0;
   state.jobAbortPrompt = false;
   state.jobDirty = true;
-  grblSetMessage("Trabajo finalizado");
+  state.pageDirty = true;
+  sdJobStartMs = millis();
+  sdJobSeenRun = false;
+  grblSetMessage("Ejecutando desde SD");
+  Serial.printf("SD job start %s\n", BOX_FILE_PATH);
+  return true;
+}
+
+static void jobProcessSd() {
+  if (!state.linkOk || (state.linkMode == LINK_WIFI && !state.tcpConnected)) {
+    jobAbort("Sin enlace; la SD puede continuar");
+    return;
+  }
+  if (state.alarm) {
+    jobAbort("Alarma durante el trabajo SD");
+    return;
+  }
+
+  const char *s = state.grblState;
+  if (strncmp(s, "Run", 3) == 0 || strncmp(s, "Home", 4) == 0 ||
+      strncmp(s, "Jog", 3) == 0) {
+    sdJobSeenRun = true;
+  }
+
+  if (sdJobSeenRun && strncmp(s, "Idle", 4) == 0) {
+    jobFinish();
+    grblSetMessage("Trabajo SD finalizado");
+    return;
+  }
+
+  if (!sdJobSeenRun && strncmp(s, "Idle", 4) == 0 &&
+      millis() - sdJobStartMs > 3000) {
+    jobFinish();
+    grblSetMessage("Trabajo SD finalizado");
+  }
 }
 
 static void jobAbort(const char *reason) {
@@ -255,6 +345,8 @@ void jobAbortDismiss() {
   state.jobAbortPrompt = false;
   state.jobState = JOB_IDLE;
   state.jobLine = 0;
+  state.jobFromSd = false;
+  sdJobSeenRun = false;
   state.jobDirty = true;
   state.pageDirty = true;
   grblSetMessage("Revisa la maquina antes de continuar");
@@ -295,6 +387,8 @@ void jobStop() {
   state.jobState = JOB_IDLE;
   state.jobAbortPrompt = false;
   state.jobLine = 0;
+  state.jobFromSd = false;
+  sdJobSeenRun = false;
   state.jobDirty = true;
   state.pageDirty = true;
   grblSetMessage("Trabajo detenido");
@@ -302,6 +396,11 @@ void jobStop() {
 
 void jobProcess() {
   if (state.jobState != JOB_RUNNING) return;
+
+  if (state.jobFromSd) {
+    jobProcessSd();
+    return;
+  }
 
   if (!state.linkOk || (state.linkMode == LINK_WIFI && !state.tcpConnected)) {
     unsigned long statusAge = state.lastStatusMs ? millis() - state.lastStatusMs : millis();

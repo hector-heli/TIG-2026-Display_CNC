@@ -88,6 +88,9 @@ enum LinkMode : uint8_t {
 #define BOX_MAX_LINES 20000
 #define BOX_FILE_PATH "/box.nc"
 
+#define SD_UPLOAD_CHUNK 1024
+#define SD_UPLOAD_TIMEOUT_MS 15000UL
+
 // ---------------------------------------------------------------------------
 // UI / Splash
 // ---------------------------------------------------------------------------
@@ -141,6 +144,8 @@ enum ConfirmAction : uint8_t {
   CONFIRM_ALARM_RESET,
   CONFIRM_TOUCH_CAL,
   CONFIRM_START_JOB,
+  CONFIRM_UPLOAD_SD,
+  CONFIRM_START_SD,
   CONFIRM_STOP_JOB,
   CONFIRM_ABORT_RESET
 };
@@ -216,6 +221,8 @@ struct PendantState {
   uint16_t jobLine;
   bool jobDirty;
   bool jobAbortPrompt;
+  bool jobFromSd;
+  bool sdFileReady;
 };
 
 struct CommandState {
